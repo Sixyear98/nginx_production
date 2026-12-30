@@ -2,13 +2,24 @@
 
 Docker Compose 包含两个业务 Nginx 节点和一个独立的 Nginx UI 服务。客户端由外部四层负载均衡器分配到业务节点，HTTPS 和 WSS 的 TLS 握手在业务节点完成。两台业务容器同机运行可测试节点切换，生产环境请将业务节点分布在独立主机上。
 
-| 服务         | HTTP / WS | HTTPS / WSS | 原始 TCP | 管理入口             |
-| ---------- | --------- | ----------- | ------ | ---------------- |
-| `nginx_01` | `8080`      | `8442`       | `9000` |                  |
-| `nginx_02` | `8081`    | `8443`      | `9001` |                  |
-| `nginx_ui` |           |             |        | `127.0.0.1:9180` |
+## 端口分配
 
-表中是 `.env` 提供的宿主机端口，业务节点默认绑定 `127.0.0.1`。两个业务容器默认监听 `80`、`443` 和 `9000`，也可在 `.env` 中调整。HTTP 和 HTTPS 的普通请求进入 HTTP 池，`/ws` 与 `/ws/…` 进入 WebSocket 池。调整后端和负载策略时，参考[配置与负载均衡操作手册](docs/operations.md)。
+| 服务         | 用途          | 宿主机入口            | 容器监听端口  | `.env` 变量             |
+| ---------- | ----------- | ---------------- | ------- | --------------------- |
+| `nginx_01` | HTTP / WS   | `127.0.0.1:3864` | `39640` | `NGINX_01_HTTP_PORT`  |
+| `nginx_01` | HTTPS / WSS | `127.0.0.1:3865` | `39641` | `NGINX_01_HTTPS_PORT` |
+| `nginx_01` | 原始 TCP      | `127.0.0.1:3866` | `39642` | `NGINX_01_TCP_PORT`   |
+| `nginx_02` | HTTP / WS   | `127.0.0.1:3964` | `39640` | `NGINX_02_HTTP_PORT`  |
+| `nginx_02` | HTTPS / WSS | `127.0.0.1:3965` | `39641` | `NGINX_02_HTTPS_PORT` |
+| `nginx_02` | 原始 TCP      | `127.0.0.1:3966` | `39642` | `NGINX_02_TCP_PORT`   |
+| `nginx_ui` | 管理面板        | `127.0.0.1:9180` | `9180`  | `NGINX_UI_PORT`       |
+
+表中是 `.env` 的默认映射。客户端连接宿主机入口。两个业务节点各自将宿主机端口映射到容器的 `39640`、`39641` 和 `39642`。HTTP 和 HTTPS 的普通请求进入 HTTP 池，`/ws` 与 `/ws/…` 进入 WebSocket 池。调整后端和负载策略时，参考[配置与负载均衡操作手册](docs/operations.md)。
+
+部署到其他主机时，可用以下命令核对容器的端口占用，再按实际情况调整 `.env`。
+```bash
+docker ps --format "table {{.Names}}\t{{.Ports}}"
+```
 
 ## 配置文件说明
 
@@ -48,23 +59,23 @@ Docker Compose 包含两个业务 Nginx 节点和一个独立的 Nginx UI 服务
 | --------------------- | ------------------ | -------------------------------------------------------------------- |
 | `NGINX_BIND_IP` | `127.0.0.1` | 两个业务节点共用的宿主机绑定地址。可设置生产网卡的 IP，或用 `0.0.0.0` 绑定全部 IPv4 接口。 |
 | `NGINX_01_BIND_IP`    | 沿用 `NGINX_BIND_IP` | 单独指定节点 `nginx_01` 的宿主机绑定地址。 |
-| `NGINX_01_HTTP_PORT`  | `8080`               | 节点 `nginx_01` 的宿主机 HTTP/WS 端口，映射到容器的 `80`。 |
-| `NGINX_01_HTTPS_PORT` | `8442`              | 节点 `nginx_01` 的宿主机 HTTPS/WSS 端口，映射到容器的 `443`。 |
-| `NGINX_01_TCP_PORT`   | `9000`             | 节点 `nginx_01` 的宿主机原始 TCP 端口，映射到容器的 `9000`。 |
+| `NGINX_01_HTTP_PORT`  | `3864`               | 节点 `nginx_01` 的宿主机 HTTP/WS 端口，映射到容器的 `39640`。 |
+| `NGINX_01_HTTPS_PORT` | `3865`              | 节点 `nginx_01` 的宿主机 HTTPS/WSS 端口，映射到容器的 `39641`。 |
+| `NGINX_01_TCP_PORT`   | `3866`            | 节点 `nginx_01` 的宿主机原始 TCP 端口，映射到容器的 `39642`。 |
 | `NGINX_02_BIND_IP`    | 沿用 `NGINX_BIND_IP` | 单独指定节点 `nginx_02` 的宿主机绑定地址。                                          |
-| `NGINX_02_HTTP_PORT`  | `8081`             | 节点 `nginx_02` 的宿主机 HTTP/WS 端口，映射到容器的 `80`。                           |
-| `NGINX_02_HTTPS_PORT` | `8443`             | 节点 `nginx_02` 的宿主机 HTTPS/WSS 端口，映射到容器的 `443`。                        |
-| `NGINX_02_TCP_PORT`   | `9001`             | 节点 `nginx_02` 的宿主机原始 TCP 端口，映射到容器的 `9000`。                           |
+| `NGINX_02_HTTP_PORT`  | `3964`             | 节点 `nginx_02` 的宿主机 HTTP/WS 端口，映射到容器的 `39640`。                           |
+| `NGINX_02_HTTPS_PORT` | `3965`             | 节点 `nginx_02` 的宿主机 HTTPS/WSS 端口，映射到容器的 `39641`。                        |
+| `NGINX_02_TCP_PORT`   | `3966`             | 节点 `nginx_02` 的宿主机原始 TCP 端口，映射到容器的 `39642`。                           |
 | `NGINX_UI_BIND_IP`    | `127.0.0.1`        | 面板的宿主机绑定地址。通过管理 VPN 访问时可填 VPN 接口地址。                                  |
-| `NGINX_UI_PORT`       | `9180`             | 面板的宿主机访问端口，映射到容器内代理的 `9081`。                                         |
+| `NGINX_UI_PORT`       | `9180`             | 面板的宿主机访问端口，映射到容器内代理的 `9180`。                                         |
 | `NGINX_CONTAINER_LISTEN_IP` | `0.0.0.0` | 两个业务容器及面板内置 Nginx 的业务监听地址。需能接收容器端口映射与探针流量。 |
-| `NGINX_CONTAINER_HTTP_PORT`、`NGINX_CONTAINER_HTTPS_PORT`、`NGINX_CONTAINER_TCP_PORT` | `80`、`443`、`9000` | 两个业务节点共用的容器内端口。Compose 的映射目标与 Nginx 的监听使用同一变量。 |
+| `NGINX_CONTAINER_HTTP_PORT`、`NGINX_CONTAINER_HTTPS_PORT`、`NGINX_CONTAINER_TCP_PORT` | `39640`、`39641`、`39642` | 两个业务节点共用的容器内端口。Compose 的映射目标与 Nginx 的监听使用同一变量。 |
 | `NGINX_HEALTHCHECK_HOST` | `127.0.0.1` | 业务 HTTP 探针使用的容器内地址，探针端口取自 `NGINX_CONTAINER_HTTP_PORT`。 |
 | `NGINX_HTTP_BACKEND_01`、`NGINX_HTTP_BACKEND_02` | `192.0.2.11:8080`、`192.0.2.12:8080` | HTTP/HTTPS 后端地址和端口。 |
 | `NGINX_WS_BACKEND_01`、`NGINX_WS_BACKEND_02` | `192.0.2.11:8081`、`192.0.2.12:8081` | WebSocket/WSS 后端地址和端口。 |
 | `NGINX_TCP_BACKEND_01`、`NGINX_TCP_BACKEND_02` | `192.0.2.21:9100`、`192.0.2.22:9100` | 原始 TCP 后端地址和端口。 |
 | 后端变量加 `_PARAMS` 后缀 | `max_fails=2 fail_timeout=10s` | 可选的 Nginx `server` 参数。使用 `weight` 设置权重，使用 `backup` 或 `down` 设置备用或停用。 |
-| `NGINX_UI_PROXY_LISTEN_IP`、`NGINX_UI_PROXY_PORT` | `0.0.0.0`、`9081` | 面板内置 Nginx 代理的容器内监听。代理端口应与业务监听和面板应用端口错开。 |
+| `NGINX_UI_PROXY_LISTEN_IP`、`NGINX_UI_PROXY_PORT` | `0.0.0.0`、`9180` | 面板内置 Nginx 代理的容器内监听。代理端口应与业务监听和面板应用端口错开。 |
 | `NGINX_UI_HEALTHCHECK_HOST` | `127.0.0.1` | 面板探针使用的容器内地址，端口取自 `NGINX_UI_PROXY_PORT`。 |
 | `NGINX_UI_SERVER_HOST`、`NGINX_UI_SERVER_PORT` | `127.0.0.1`、`9080` | 面板应用的容器内监听和管理代理的转发目标。 |
 | `NGINX_UI_AUTH_TRUSTED_PROXIES` | `127.0.0.1` | 面板信任的代理来源地址。 |
@@ -78,13 +89,13 @@ Docker Compose 包含两个业务 Nginx 节点和一个独立的 Nginx UI 服务
 
 ### 修改 `nginx_01` 宿主机端口
 
-在项目的 `.env` 按需设置以下变量。示例使用 `nginx_01` 的默认宿主机端口。容器内仍分别监听 `80`、`443` 和 `9000`。
+在项目的 `.env` 按需设置以下变量。示例使用 `nginx_01` 的默认宿主机端口。容器内分别监听 `39640`、`39641` 和 `39642`。
 
 ```dotenv
 NGINX_01_BIND_IP=127.0.0.1
-NGINX_01_HTTP_PORT=8080
-NGINX_01_HTTPS_PORT=8442
-NGINX_01_TCP_PORT=9000
+NGINX_01_HTTP_PORT=3864
+NGINX_01_HTTPS_PORT=3865
+NGINX_01_TCP_PORT=3866
 ```
 
 保存后校验并应用到 `nginx_01`。`docker compose ps nginx_01` 的 `PORTS` 列会显示该节点的宿主机端口映射。
@@ -157,9 +168,9 @@ sh scripts/nginx.sh logs nginx_ui
    | `docker compose up -d --wait` | 在后台启动服务，并等待各容器的健康检查通过。业务节点检查 `/healthz`，面板检查它自己的入口。 |
    | `docker compose ps` | 检查三项服务是否为 `healthy`，并核对 `PORTS`。 |
 
-   启动失败时，可用脚本的 `status` 和 `logs` 查看退出状态及启动日志。端口已占用时，在 `.env` 改对应宿主机端口，例如设置 `NGINX_01_TCP_PORT=19000`。
+   启动失败时，可用脚本的 `status` 和 `logs` 查看退出状态及启动日志。端口已占用时，按[端口分配表](#端口分配)查找对应的 `.env` 变量，并改成该主机的空闲端口。
 
-5. 生产环境把四层负载均衡器的 TCP `80`、`443` 和 `9000` 分别转发到业务实例对应的**宿主机端口**，并将 DNS 指向负载均衡入口。可在每台主机重复部署整套服务，也可在两台主机分别执行 `docker compose up -d --wait nginx_01 nginx_ui` 和 `docker compose up -d --wait nginx_02 nginx_ui`。如果主机仅部署第二节点，可将它的宿主机端口配置为标准端口。用防火墙或安全组限制业务端口仅接受负载均衡器及探针流量。
+5. 生产环境的四层负载均衡器可按业务需要监听 TCP `80`、`443` 和 `9000`，并转发到[端口分配表](#端口分配)中的各业务实例**宿主机端口**。将 DNS 指向负载均衡入口。可在每台主机重复部署整套服务，也可在两台主机分别执行 `docker compose up -d --wait nginx_01 nginx_ui` 和 `docker compose up -d --wait nginx_02 nginx_ui`。如果主机仅部署第二节点，可将它的宿主机端口配置为标准端口。用防火墙或安全组限制业务端口仅接受负载均衡器及探针流量。
 
 ### 从原单服务 Compose 迁移
 

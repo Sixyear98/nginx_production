@@ -9,7 +9,7 @@
 | HTTP/HTTPS 与 WebSocket/WSS 均衡策略 | `nginx/http.d/10-upstreams.conf` | 修改 `upstream http_backend` 或 `upstream websocket_backend` |
 | 域名、证书路径、WebSocket 路由与 HTTP 超时 | `nginx/http.d/20-site.conf` | 修改业务 `server` 或相应 `location` |
 | TCP 均衡策略和超时 | `nginx/stream.d/10-tcp.conf` | 在 `upstream tcp_backend` 改策略，在 `server` 改超时 |
-| 宿主机绑定与端口、容器监听和探针、面板地址 | `.env` | 修改对应的变量，见 [变量表](../README.md#env-变量)和 [端口修改示例](../README.md#修改-nginx_01-宿主机端口) |
+| 宿主机绑定与端口、容器监听和探针、面板地址 | `.env` | 核对[端口分配表](../README.md#端口分配)后修改对应的 `.env` 变量，见[端口修改示例](../README.md#修改-nginx_01-宿主机端口) |
 | 客户端流量如何分配到多台 Nginx | 外部四层负载均衡器 | 修改监听器、目标节点和健康检查 |
 
 `nginx.conf` 已通过 `include` 加载 HTTP 和 TCP 子配置。修改连接容量时，例如在现有 `events` 块将 `worker_connections 4096;` 改为 `worker_connections 8192;`。这个值按 worker 计算，客户端和上游连接都计入上限，也都占用文件描述符。调整前后检查 Compose 的 `ulimits.nofile` 与节点的实际连接量。修改后按下方流程校验和重载。
@@ -100,10 +100,10 @@ docker compose ps
    docker compose exec -T nginx_01 nginx -s reload
    ```
 
-3. 在节点上验证健康端点，再通过真实的 HTTP/HTTPS 业务接口、WebSocket 客户端或 TCP 客户端测试刚改的路径和策略。`/healthz` 验证入口是否可用，业务请求和连接日志用于验证上游分配。以下示例通过 `nginx_01` 的宿主机端口 `8442` 直接探测 HTTPS。执行前替换示例域名、节点地址和实际宿主机端口。
+3. 在节点上验证健康端点，再通过真实的 HTTP/HTTPS 业务接口、WebSocket 客户端或 TCP 客户端测试刚改的路径和策略。`/healthz` 验证入口是否可用，业务请求和连接日志用于验证上游分配。以下示例通过 `nginx_01` 的宿主机端口 `3865` 直接探测 HTTPS。执行前替换示例域名、节点地址和实际宿主机端口。
 
    ```bash
-   curl -fsS --resolve app.example.com:8442:192.0.2.101 https://app.example.com:8442/healthz
+   curl -fsS --resolve app.example.com:3865:192.0.2.101 https://app.example.com:3865/healthz
    docker compose logs --since=10m nginx_01
    ```
 
