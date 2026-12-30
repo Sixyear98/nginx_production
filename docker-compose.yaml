@@ -1,60 +1,103 @@
+# 两个业务节点使用同一份只读配置，由各自的宿主机端口接收流量。
+x-nginx-proxy: &nginx-proxy
+  image: nginx:1.30.9-alpine
+  restart: unless-stopped
+  # 让 Nginx master 优雅关闭，等待正在处理的连接。
+  stop_signal: SIGQUIT
+  stop_grace_period: 45s
+  ulimits:
+    # 代理连接同时占用客户端及上游的文件描述符。
+    nofile:
+      soft: 65535
+      hard: 65535
+  volumes:
+    - type: bind
+      source: ./nginx
+      target: /etc/nginx
+      read_only: true
+      bind:
+        create_host_path: false
+    - &business-tls
+      type: bind
+      source: "${NGINX_TLS_DIR:-./tls}"
+      target: /etc/nginx/tls
+      read_only: true
+      bind:
+        create_host_path: false
+  healthcheck:
+    # 使用 Alpine 内置的 wget 检查节点自己的 HTTP 监听。
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+    interval: 15s
+    timeout: 3s
+    retries: 3
+  logging: &local-logging
+    # JSON 访问日志和进程日志统一由 Docker 限额轮转。
+    driver: local
+    options:
+      max-size: "20m"
+      max-file: "5"
+
 services:
-  nginx:
-    # 官方镜像在同一容器中管理 Nginx 和 Nginx UI，面板直接调用本机 Nginx 校验及重载。
-    image: uozi/nginx-ui:v3.4.0
-    restart: unless-stopped
-    # 交由镜像内的 s6 监督进程处理容器停止。替换容器前按 README 摘流。
-    stop_signal: SIGTERM
-    stop_grace_period: 45s
-    environment:
-      # UI 进程只在容器回环地址监听，由 Nginx 转发到独立的管理端口 9081。
-      # 选用 9080 避免 UI 默认的 9000 与业务 TCP 端口冲突。
-      NGINX_UI_SERVER_HOST: "127.0.0.1"
-      NGINX_UI_SERVER_PORT: "9080"
-      NGINX_UI_AUTH_TRUSTED_PROXIES: "127.0.0.1"
-      # 保留项目提供的管理虚拟主机。镜像更新通过 Compose 完成。
-      NGINX_UI_PRESERVE_BUNDLED_CONF: "true"
-      NGINX_UI_IGNORE_DOCKER_SOCKET: "true"
-    ulimits:
-      # 同时代理大量连接时，worker 需要为客户端及上游连接分配文件描述符。
-      nofile:
-        soft: 65535
-        hard: 65535
+  nginx_01:
+    <<: *nginx-proxy
+    # 宿主机地址:宿主机端口:容器端口。第一节点沿用原项目的环境变量。
     ports:
-      # 格式为「主机地址:主机端口:容器端口」。生产入口探针访问主机端口。
       - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_HTTP_PORT:-80}:80"
       - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_HTTPS_PORT:-443}:443"
       - "${NGINX_BIND_IP:-0.0.0.0}:${NGINX_TCP_PORT:-9000}:9000"
-      # 默认只发布到主机回环地址。跨节点管理时可指定 VPN 接口地址。
+
+  nginx_02:
+    <<: *nginx-proxy
+    # 容器内端口与第一节点相同。同机部署时使用独立宿主机端口。
+    ports:
+      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_HTTP_PORT:-8081}:80"
+      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_HTTPS_PORT:-8443}:443"
+      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_TCP_PORT:-9001}:9000"
+
+  nginx_ui:
+    image: uozi/nginx-ui:v3.4.0
+    restart: unless-stopped
+    # s6 负责停止和监督面板及其内置 Nginx。内置实例用于管理入口和配置校验。
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
+    environment:
+      NGINX_UI_SERVER_HOST: "127.0.0.1"
+      NGINX_UI_SERVER_PORT: "9080"
+      NGINX_UI_AUTH_TRUSTED_PROXIES: "127.0.0.1"
+      NGINX_UI_PRESERVE_BUNDLED_CONF: "true"
+      NGINX_UI_IGNORE_DOCKER_SOCKET: "true"
+    ports:
+      # 运维访问默认经过本机回环或 SSH 隧道。
       - "${NGINX_UI_BIND_IP:-127.0.0.1}:${NGINX_UI_PORT:-9180}:9081"
     volumes:
-      # 挂载整个配置目录，CLI 和 UI 使用同一套文件。UI 保存配置时需要写权限。
+      # 面板保存到共享配置目录。每个业务实例需单独平滑重载才会应用。
       - type: bind
         source: ./nginx
         target: /etc/nginx
         bind:
           create_host_path: false
-      # 业务 TLS 证书由宿主机更新，容器通过只读挂载加载证书。
+      - *business-tls
+      # 管理代理只由 nginx_ui 加载，业务节点使用同一 nginx.conf 时跳过此目录。
       - type: bind
-        source: "${NGINX_TLS_DIR:-./tls}"
-        target: /etc/nginx/tls
+        source: ./nginx-ui
+        target: /etc/nginx-ui-proxy
         read_only: true
         bind:
           create_host_path: false
-      # 每台主机保留自己的 UI 数据库、账号、节点设置和密钥。
       - nginx_ui_data:/etc/nginx-ui
     healthcheck:
-      # Compose 同时检查本机代理和 UI。外部业务负载均衡只检查业务端口。
-      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/healthz && curl -fsS -o /dev/null http://127.0.0.1:9081/"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9081/"]
       interval: 15s
       timeout: 3s
       retries: 3
-    logging:
-      # Nginx 的访问日志和容器进程日志由 Docker 轮转，限制单个容器的日志占用。
-      driver: local
-      options:
-        max-size: "20m"
-        max-file: "5"
+    networks:
+      - management
+    logging: *local-logging
+
+networks:
+  # 隔离面板内部监听的业务端口和纯 Nginx 节点的 Docker 网络。
+  management:
 
 volumes:
+  # 沿用原命名卷，保留同一 Compose 项目中的面板账号和数据。
   nginx_ui_data:

@@ -9,7 +9,7 @@
 | WebSocket/WSS 后端与策略 | `nginx/http.d/10-upstreams.conf` | 修改 `upstream websocket_backend` |
 | 域名、证书路径、WebSocket 路由与 HTTP 超时 | `nginx/http.d/20-site.conf` | 修改业务 `server` 或相应 `location` |
 | TCP 后端、策略和超时 | `nginx/stream.d/10-tcp.conf` | 在 `upstream tcp_backend` 改后端和策略，在 `server` 改侦听端口和超时 |
-| 宿主机端口发布 | `docker-compose.yaml` 或 `.env` | 修改 `ports` 或对应变量，逐台重新创建容器 |
+| 宿主机端口发布 | `docker-compose.yaml` 或 `.env` | 修改 `ports` 或对应变量，逐个重新创建对应业务容器 |
 | 客户端流量如何分配到多台 Nginx | 外部四层负载均衡器 | 修改监听器、目标节点和健康检查 |
 
 `nginx.conf` 已通过 `include` 加载 HTTP 和 TCP 子配置。修改连接容量时，例如在现有 `events` 块将 `worker_connections 4096;` 改为 `worker_connections 8192;`。这个值按 worker 计算，客户端和上游连接都计入上限，也都占用文件描述符。调整前后检查 Compose 的 `ulimits.nofile` 与节点的实际连接量。修改后按下方流程校验和重载。
@@ -86,33 +86,33 @@ upstream tcp_backend {
 
 ## 备份、应用与回滚
 
-1. 从外部负载均衡器摘除准备修改的 Nginx 节点，按业务要求等待已有连接排空。在该节点宿主机的项目根目录备份即将修改的文件。以下以 HTTP/WS 后端文件为例。
+1. 从外部负载均衡器摘除准备修改的 Nginx 节点，按业务要求等待已有连接排空。在该节点宿主机的项目根目录备份即将修改的文件。以下以 HTTP/WS 后端文件和第一个业务服务为例。同机的两个业务服务共用磁盘配置，按节点分别重载。
 
    ```bash
    backup_dir=$(mktemp -d)
    cp -p nginx/http.d/10-upstreams.conf "$backup_dir/"
    ```
 
-2. 在宿主机编辑该文件，或在 Nginx UI 顶部切到目标节点，在「配置文件」中打开 `http.d/10-upstreams.conf` 后保存。修改 TCP 或全局配置时，在当前节点打开 `stream.d/10-tcp.conf` 或 `nginx.conf`。面板保存后检查校验及重载结果。命令行修改后运行以下命令，只在语法校验成功后重载。
+2. 在宿主机编辑该文件，也可以在该主机的 Nginx UI「配置文件」中保存。修改 TCP 或全局配置时，分别编辑 `stream.d/10-tcp.conf` 或 `nginx.conf`。面板保存后，按以下命令校验并重载业务服务。将 `nginx_01` 改为 `nginx_02` 可操作第二节点。
 
    ```bash
-   docker compose exec -T nginx nginx -t &&
-   docker compose exec -T nginx nginx -s reload
+   docker compose exec -T nginx_01 nginx -t &&
+   docker compose exec -T nginx_01 nginx -s reload
    ```
 
 3. 在节点上验证健康端点，再通过真实的 HTTP/HTTPS 业务接口、WebSocket 客户端或 TCP 客户端测试刚改的路径和策略。`/healthz` 验证入口是否可用，业务请求和连接日志用于验证上游分配。替换示例域名和节点地址后，可从有权访问该节点业务端口的运维机直接探测 HTTPS。
 
    ```bash
    curl -fsS --resolve app.example.com:443:192.0.2.101 https://app.example.com/healthz
-   docker compose logs --since=10m nginx
+   docker compose logs --since=10m nginx_01
    ```
 
-   用日志的 `upstream` 判断选中的后端。如果有重试，日志可能记录多个上游地址，HTTP 的 `upstream_status` 按顺序记录结果。WebSocket 和 TCP 日志在会话结束后写入。节点验收通过后恢复流量，再继续下一台。
+   用日志的 `upstream` 判断选中的后端。如果有重试，日志可能记录多个上游地址，HTTP 的 `upstream_status` 按顺序记录结果。WebSocket 和 TCP 日志在会话结束后写入。节点验收通过后恢复流量，再摘流并重载另一业务节点。
 
-4. 如需回滚，先恢复该节点的原始文件，再校验并重载。若配置语法校验失败，先修复或回滚文件，然后再发重载信号。
+4. 如需回滚，先恢复该宿主机的原始文件，再依次校验和重载已应用变更的业务节点。若配置语法校验失败，先修复或回滚文件，然后再发重载信号。
 
    ```bash
    cp -p "$backup_dir/10-upstreams.conf" nginx/http.d/10-upstreams.conf
-   docker compose exec -T nginx nginx -t &&
-   docker compose exec -T nginx nginx -s reload
+   docker compose exec -T nginx_01 nginx -t &&
+   docker compose exec -T nginx_01 nginx -s reload
    ```
