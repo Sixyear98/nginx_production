@@ -24,9 +24,28 @@ x-nginx-proxy: &nginx-proxy
       read_only: true
       bind:
         create_host_path: false
+  configs:
+    - &http-default-listeners
+      source: http_default_listeners
+      target: /etc/nginx-env/http-default-listeners.conf
+    - &http-site-listeners
+      source: http_site_listeners
+      target: /etc/nginx-env/http-site-listeners.conf
+    - &tcp-listener
+      source: tcp_listener
+      target: /etc/nginx-env/tcp-listener.conf
+    - &http-backends
+      source: http_backends
+      target: /etc/nginx-env/http-backends.conf
+    - &websocket-backends
+      source: websocket_backends
+      target: /etc/nginx-env/websocket-backends.conf
+    - &tcp-backends
+      source: tcp_backends
+      target: /etc/nginx-env/tcp-backends.conf
   healthcheck:
     # 使用 Alpine 内置的 wget 检查节点自己的 HTTP 监听。
-    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://${NGINX_HEALTHCHECK_HOST:?set in .env}:${NGINX_CONTAINER_HTTP_PORT:?set in .env}/healthz"]
     interval: 15s
     timeout: 3s
     retries: 3
@@ -40,19 +59,31 @@ x-nginx-proxy: &nginx-proxy
 services:
   nginx_01:
     <<: *nginx-proxy
-    # 使用节点自己的端口变量。旧部署可通过原变量继续提供默认值。
+    # 节点专用变量优先，已有部署也可使用原端口变量。
     ports:
-      - "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_01_HTTP_PORT:-${NGINX_HTTP_PORT:-8080}}:80"
-      - "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_01_HTTPS_PORT:-${NGINX_HTTPS_PORT:-8442}}:443"
-      - "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_01_TCP_PORT:-${NGINX_TCP_PORT:-9000}}:9000"
+      - host_ip: "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_01_HTTP_PORT:-${NGINX_HTTP_PORT:?set NGINX_01_HTTP_PORT in .env}}"
+        target: "${NGINX_CONTAINER_HTTP_PORT:?set in .env}"
+      - host_ip: "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_01_HTTPS_PORT:-${NGINX_HTTPS_PORT:?set NGINX_01_HTTPS_PORT in .env}}"
+        target: "${NGINX_CONTAINER_HTTPS_PORT:?set in .env}"
+      - host_ip: "${NGINX_01_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_01_TCP_PORT:-${NGINX_TCP_PORT:?set NGINX_01_TCP_PORT in .env}}"
+        target: "${NGINX_CONTAINER_TCP_PORT:?set in .env}"
 
   nginx_02:
     <<: *nginx-proxy
-    # 容器内端口与第一节点相同。同机部署时使用独立宿主机端口。
+    # 两个业务容器共用内部监听，同机部署时分别使用各自的宿主机端口。
     ports:
-      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_HTTP_PORT:-8081}:80"
-      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_HTTPS_PORT:-8443}:443"
-      - "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:-0.0.0.0}}:${NGINX_02_TCP_PORT:-9001}:9000"
+      - host_ip: "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_02_HTTP_PORT:?set in .env}"
+        target: "${NGINX_CONTAINER_HTTP_PORT:?set in .env}"
+      - host_ip: "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_02_HTTPS_PORT:?set in .env}"
+        target: "${NGINX_CONTAINER_HTTPS_PORT:?set in .env}"
+      - host_ip: "${NGINX_02_BIND_IP:-${NGINX_BIND_IP:?set in .env}}"
+        published: "${NGINX_02_TCP_PORT:?set in .env}"
+        target: "${NGINX_CONTAINER_TCP_PORT:?set in .env}"
 
   nginx_ui:
     image: uozi/nginx-ui:v3.4.0
@@ -61,14 +92,16 @@ services:
     stop_signal: SIGTERM
     stop_grace_period: 45s
     environment:
-      NGINX_UI_SERVER_HOST: "127.0.0.1"
-      NGINX_UI_SERVER_PORT: "9080"
-      NGINX_UI_AUTH_TRUSTED_PROXIES: "127.0.0.1"
+      NGINX_UI_SERVER_HOST: "${NGINX_UI_SERVER_HOST:?set in .env}"
+      NGINX_UI_SERVER_PORT: "${NGINX_UI_SERVER_PORT:?set in .env}"
+      NGINX_UI_AUTH_TRUSTED_PROXIES: "${NGINX_UI_AUTH_TRUSTED_PROXIES:?set in .env}"
       NGINX_UI_PRESERVE_BUNDLED_CONF: "true"
       NGINX_UI_IGNORE_DOCKER_SOCKET: "true"
     ports:
       # 运维访问默认经过本机回环或 SSH 隧道。
-      - "${NGINX_UI_BIND_IP:-127.0.0.1}:${NGINX_UI_PORT:-9180}:9081"
+      - host_ip: "${NGINX_UI_BIND_IP:?set in .env}"
+        published: "${NGINX_UI_PORT:?set in .env}"
+        target: "${NGINX_UI_PROXY_PORT:?set in .env}"
     volumes:
       # 面板保存到共享配置目录。每个业务实例需单独平滑重载才会应用。
       - type: bind
@@ -85,14 +118,58 @@ services:
         bind:
           create_host_path: false
       - nginx_ui_data:/etc/nginx-ui
+    configs:
+      # 面板校验业务文件时使用与业务容器相同的地址和端口。
+      - *http-default-listeners
+      - *http-site-listeners
+      - *tcp-listener
+      - *http-backends
+      - *websocket-backends
+      - *tcp-backends
+      - source: ui_proxy_listener
+        target: /etc/nginx-env/ui-proxy-listener.conf
+      - source: ui_proxy_upstream
+        target: /etc/nginx-env/ui-proxy-upstream.conf
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9081/"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://${NGINX_UI_HEALTHCHECK_HOST:?set in .env}:${NGINX_UI_PROXY_PORT:?set in .env}/"]
       interval: 15s
       timeout: 3s
       retries: 3
     networks:
       - management
     logging: *local-logging
+
+configs:
+  # Compose 将 .env 插值为 Nginx 指令，再挂载到 /etc/nginx-env/。
+  http_default_listeners:
+    content: |
+      listen ${NGINX_CONTAINER_LISTEN_IP:?set in .env}:${NGINX_CONTAINER_HTTP_PORT:?set in .env} default_server;
+      listen ${NGINX_CONTAINER_LISTEN_IP:?set in .env}:${NGINX_CONTAINER_HTTPS_PORT:?set in .env} ssl default_server;
+  http_site_listeners:
+    content: |
+      listen ${NGINX_CONTAINER_LISTEN_IP:?set in .env}:${NGINX_CONTAINER_HTTP_PORT:?set in .env};
+      listen ${NGINX_CONTAINER_LISTEN_IP:?set in .env}:${NGINX_CONTAINER_HTTPS_PORT:?set in .env} ssl;
+  tcp_listener:
+    content: |
+      listen ${NGINX_CONTAINER_LISTEN_IP:?set in .env}:${NGINX_CONTAINER_TCP_PORT:?set in .env};
+  http_backends:
+    content: |
+      server ${NGINX_HTTP_BACKEND_01:?set in .env} ${NGINX_HTTP_BACKEND_01_PARAMS-max_fails=2 fail_timeout=10s};
+      server ${NGINX_HTTP_BACKEND_02:?set in .env} ${NGINX_HTTP_BACKEND_02_PARAMS-max_fails=2 fail_timeout=10s};
+  websocket_backends:
+    content: |
+      server ${NGINX_WS_BACKEND_01:?set in .env} ${NGINX_WS_BACKEND_01_PARAMS-max_fails=2 fail_timeout=10s};
+      server ${NGINX_WS_BACKEND_02:?set in .env} ${NGINX_WS_BACKEND_02_PARAMS-max_fails=2 fail_timeout=10s};
+  tcp_backends:
+    content: |
+      server ${NGINX_TCP_BACKEND_01:?set in .env} ${NGINX_TCP_BACKEND_01_PARAMS-max_fails=2 fail_timeout=10s};
+      server ${NGINX_TCP_BACKEND_02:?set in .env} ${NGINX_TCP_BACKEND_02_PARAMS-max_fails=2 fail_timeout=10s};
+  ui_proxy_listener:
+    content: |
+      listen ${NGINX_UI_PROXY_LISTEN_IP:?set in .env}:${NGINX_UI_PROXY_PORT:?set in .env};
+  ui_proxy_upstream:
+    content: |
+      proxy_pass http://${NGINX_UI_SERVER_HOST:?set in .env}:${NGINX_UI_SERVER_PORT:?set in .env};
 
 networks:
   # 隔离面板内部监听的业务端口和纯 Nginx 节点的 Docker 网络。
